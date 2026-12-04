@@ -23,6 +23,7 @@ You drive it from a browser UI (upload a pcap, configure a run, watch it live, r
 - [Quick start](#quick-start)
 - [Headless benchmarks for CI](#headless-benchmarks-for-ci)
 - [Generating synthetic IEC 104 pcaps](#generating-synthetic-iec-104-pcaps)
+- [Anonymising a capture before sharing it](#anonymising-a-capture-before-sharing-it)
 - [Documentation](#documentation)
 - [Crate layout](#crate-layout)
 - [Requirements](#requirements)
@@ -288,7 +289,56 @@ python3 examples/gen_iec104_traffic.py --rtus 200 --duration 180 \
 | `--no-clock-sync` | off | No C_CS_NA_1 clock sync after init |
 | `-o`, `--output` | timestamped | Output file |
 
-The [`examples/`](examples/) directory also holds two ready-made 200-RTU pcaps and [`anonymize_pcap.py`](examples/anonymize_pcap.py), which remaps IPs, MACs, common addresses and IOAs consistently so a capture can be shared.
+The [`examples/`](examples/) directory also holds two ready-made 200-RTU pcaps.
+
+## Anonymising a capture before sharing it
+
+[`examples/anonymize_pcap.py`](examples/anonymize_pcap.py) makes a copy of a real IEC 104 capture that is safe to share. It hides the lab topology and point addressing and leaves the traffic itself intact. It reads libpcap or pcapng and writes libpcap. It runs on Linux or Windows with the Python 3 standard library only.
+
+```sh
+python3 examples/anonymize_pcap.py site-capture.pcapng --subnet 10.200.0.0/16 \
+  -o site-capture_anon.pcap
+```
+
+```text
+read  site-capture.pcapng (33,180 packets, pcapng, 2.8 MB)
+wrote site-capture_anon.pcap (33,180 packets, 2.8 MB)
+  ips  remapped: 201     macs remapped: 201
+  cas  rewrites: 27394   ioas rewrites: 26594
+mapping audit: site-capture_anon.mapping.json
+```
+
+The output loads into the Library like any other pcap.
+
+What gets replaced is random but consistent: the same original value always maps to the same new one, so TCP conversations, RTU identities and point lists still hold together.
+
+| Field | Replaced with |
+|---|---|
+| IPv4 source and destination | Unique addresses drawn at random from `--subnet` (network and broadcast addresses skipped) |
+| Ethernet MACs | Random locally administered unicast MACs. Broadcast and multicast MACs keep their class. |
+| IEC 104 common address (CA) | A random CA. 0 and the broadcast address 65535 are kept. |
+| IEC 104 information object address (IOA) | A random 24-bit IOA. One mapping covers the whole file, so the same IOA under different CAs gets the same new value. |
+
+IP, TCP and UDP checksums are recalculated. Timestamps, ports, type IDs, causes of transmission and measured values are left as they are. IEC 104 is recognised by TCP port 2404 on either side.
+
+| Flag | Default | Meaning |
+|---|---|---|
+| `input_pcap` | (required) | Input `.pcap` or `.pcapng` |
+| `--subnet` | (required) | CIDR the new IPs are drawn from. It must hold at least as many addresses as the capture has unique IPs. |
+| `-o`, `--output` | `<UTC timestamp>_<input name>_anon.pcap` next to the input | Output file |
+| `--mapping-file` | `<output>.mapping.json` | Where to write the original-to-new mapping |
+| `--seed` | system randomness | Fixed seed: the same input and seed give the same output, useful for re-runs |
+| `-v`, `--verbose` | off | Progress every 1000 packets |
+
+**Keep the mapping file private.** `<output>.mapping.json` lists every original IP, MAC, CA and IOA next to its replacement. You need it to translate findings from the shared copy back to the real site, but share only the `.pcap`. A `--seed` is just as sensitive: it can be used to rebuild the mapping.
+
+Limitations, so check the output before you share it:
+
+- **Ethernet captures only.** Frames with another link type, such as a Linux `any`-interface (cooked) capture, are copied unchanged, so capture on a named interface.
+- **Only Ethernet headers and IPv4 addresses are rewritten.** Non-IPv4 frames get their MACs replaced, but their contents are copied as they are. ARP packets, for example, still carry the original IP and MAC addresses inside the packet. Filter them out first if needed, e.g. `tshark -r in.pcapng -Y "ip" -w ip-only.pcapng`.
+- **Only IEC 104 fields are rewritten.** Payloads of other protocols, such as DNS names or HTTP, are left in the clear.
+- **ASDU types missing from the script's size table keep their IOAs.** The script lists any such types in a `note:` line.
+- **Fragmented IPv4 packets** get new addresses, but their payload is not rewritten.
 
 ## Documentation
 
